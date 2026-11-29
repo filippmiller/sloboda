@@ -298,12 +298,12 @@ const R3_REQUIRED_COLUMNS = [
     })),
     // Role promotion/progression callers explicitly write moderates_all_categories, promoted_at,
     // promoted_by, and updated_at (roles.js:163, forum-roles.js:142-143, roleProgressionService.js:112-113,
-    // rolePromotion.js:114-115 -> db.js:3184). createDefaultUserRole() omits moderates_all_categories
-    // and updated_at, so both require their canonical defaults to prevent NOT NULL INSERT failures.
-    // Intentional exclusion: forum_roles.created_at has no explicit SQL column consumer in runtime code.
+    // rolePromotion.js:114-115 -> db.js:3184). createDefaultUserRole() omits moderates_all_categories,
+    // created_at, and updated_at, so all three require their canonical defaults to prevent NOT NULL INSERT failures.
     { table: 'forum_roles', column: 'moderates_all_categories', type: 'boolean', notNull: 'any', requiresDefault: true, expectedDefault: 'false' },
     { table: 'forum_roles', column: 'promoted_at', type: 'timestamp_any', notNull: false },
     { table: 'forum_roles', column: 'promoted_by', type: 'integer', notNull: false },
+    { table: 'forum_roles', column: 'created_at', type: 'timestamp_any', notNull: 'any', requiresDefault: true, expectedDefault: 'CURRENT_TIMESTAMP' },
     { table: 'forum_roles', column: 'updated_at', type: 'timestamp_any', notNull: 'any', requiresDefault: true, expectedDefault: 'CURRENT_TIMESTAMP' },
     { table: 'forum_bans', column: 'id', type: 'integer', notNull: true },
     { table: 'forum_bans', column: 'user_id', type: 'integer', notNull: true },
@@ -906,14 +906,16 @@ function matchesExpectedDefault(defaultExpr, expected) {
     norm = stripBalancedOuterParens(norm);
     const exp = String(expected).trim();
     if (exp === 'CURRENT_TIMESTAMP') {
-        const tsNorm = norm
+        let tsNorm = norm
             .replace(/::(?:timestamp(?: with(?:out)? time zone)?|timestamptz)(?:\(\d+\))?$/i, '')
-            .trim()
-            .toLowerCase();
+            .trim();
+        tsNorm = stripBalancedOuterParens(tsNorm).toLowerCase();
         return (
             tsNorm === 'current_timestamp' ||
+            tsNorm === 'current_timestamp(6)' ||
             tsNorm === 'now()' ||
             tsNorm === 'localtimestamp' ||
+            tsNorm === 'localtimestamp(6)' ||
             tsNorm === 'transaction_timestamp()'
         );
     }

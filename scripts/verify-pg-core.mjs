@@ -1838,6 +1838,14 @@ async function run() {
         (j) => assert.ok(j.schema.missing_columns.includes('forum_roles.updated_at'))
     );
     await assertSchemaDriftRejected(
+        'pro01_forum_roles_created_at_not_null_no_default',
+        async () => {
+            await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN created_at SET NOT NULL');
+            await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN created_at DROP DEFAULT');
+        },
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_missing_default:forum_roles.created_at')))
+    );
+    await assertSchemaDriftRejected(
         'pro01_forum_roles_updated_at_not_null_no_default',
         async () => {
             await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN updated_at SET NOT NULL');
