@@ -1568,8 +1568,9 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
 
       // 9A: Tab A adds portfolio item -> server bumps 3 -> 4 (version gap from Tab A's prevVersion 2 -> 4), GET /applications/my SUCCEEDS
       // SLB-R6-E01: Register GET response barrier BEFORE clicking add portfolio so completion is mandatory.
+      const isMyApplicationEndpoint = (url) => new URL(url).pathname === '/api/applications/my';
       const getMy9APromise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
       );
       const portTitleSuccess = `PRO02 Gap Success ${suffix}`;
       await pageA.locator('input[placeholder*="Название проекта"]').first().fill(portTitleSuccess);
@@ -1650,7 +1651,7 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
 
       // SLB-R6-E01: Register failed GET barrier BEFORE clicking add portfolio
       const failGet9BPromise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
       );
       const portTitleFail = `PRO02 Gap FailGet ${suffix}`;
       await pageA.locator('input[placeholder*="Название проекта"]').first().fill(portTitleFail);
@@ -1677,7 +1678,7 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await expect(retryBtn).toBeEnabled({ timeout: 10000 });
       failGet = false;
       const retryGet9BPromise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
       );
       await retryBtn.click();
       const retryGet9BRes = await retryGet9BPromise;
@@ -1796,11 +1797,12 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
         await route.continue();
       });
 
+      const isMyApplicationEndpoint = (url) => new URL(url).pathname === '/api/applications/my';
       const patch409Promise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'PATCH'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'PATCH'
       );
       const failGetAfter409Promise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
       );
 
       // Submit WITHOUT typing after submit (hasLocalEdits === false, hasUnsavedLocalEditsRef === true)
@@ -1823,7 +1825,7 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await expect(retryBtn).toBeVisible({ timeout: 10000 });
       failConflictGet = false;
       const retryGetPromise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
       );
       await retryBtn.click();
       const retryGetRes = await retryGetPromise;
@@ -1881,16 +1883,78 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await pool.query("UPDATE member_applications SET version = 4, skills = 'Server v4 skills' WHERE id = $1", [appRow.id]);
 
       const patch409CleanPromise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'PATCH'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'PATCH'
       );
       const getCleanAfter409Promise = pageA.waitForResponse(
-        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
       );
       await pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i }).click();
       expect((await patch409CleanPromise).status()).toBe(409);
       expect((await getCleanAfter409Promise).status()).toBe(200);
       await expect(pageA.getByText(/Обнаружено изменение заявки на сервере \(версия #4,/i)).toBeVisible({ timeout: 10000 });
       await expect(pageA.locator('textarea').nth(0)).toHaveValue(bCleanFallbackSkills, { timeout: 10000 });
+
+      // 10C: Edit typed DURING an in-flight successful conflict GET MUST be preserved by the post-await edit-sequence recheck
+      // even when Tab A's own stored key is removed and a competing draft from Tab B is available for fallback.
+      await pageA.evaluate(() => {
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .forEach((k) => localStorage.removeItem(k));
+      });
+      await pageA.reload();
+      await expect(pageA.locator('textarea').nth(0)).toHaveValue('Server v4 skills', { timeout: 10000 });
+      await pageB.reload();
+      const bCompetingSkills = `TabB competing draft for 10C ${suffix}`;
+      await pageB.locator('textarea').nth(0).fill(bCompetingSkills);
+      await pool.query("UPDATE member_applications SET version = 5, skills = 'Server v5 skills' WHERE id = $1", [appRow.id]);
+
+      let releaseDelayedGet;
+      let markDelayedGetStarted;
+      const delayedGetStarted = new Promise((resolve) => {
+        markDelayedGetStarted = resolve;
+      });
+      const delayedGetGate = new Promise((resolve) => {
+        releaseDelayedGet = resolve;
+      });
+      let delayNextGetOnce = true;
+      await pageA.route('**/api/applications/my', async (route) => {
+        if (route.request().method() === 'GET' && delayNextGetOnce) {
+          delayNextGetOnce = false;
+          markDelayedGetStarted();
+          await delayedGetGate;
+        }
+        await route.continue();
+      });
+
+      const patch409InFlightPromise = pageA.waitForResponse(
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'PATCH'
+      );
+      const delayedGetAfter409Promise = pageA.waitForResponse(
+        (res) => isMyApplicationEndpoint(res.url()) && res.request().method() === 'GET'
+      );
+      await pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i }).click();
+      expect((await patch409InFlightPromise).status()).toBe(409);
+      await delayedGetStarted;
+
+      // User edits during the in-flight GET; remove Tab A's stored key so only Tab B's competing draft exists in localStorage
+      const aInFlightSkills = `TabA typed during in-flight conflict GET ${suffix}`;
+      await pageA.locator('textarea').nth(0).fill(aInFlightSkills);
+      await pageA.evaluate((competingSkills) => {
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .forEach((k) => {
+            const parsed = JSON.parse(localStorage.getItem(k) || '{}');
+            if (parsed.revSkills !== competingSkills) {
+              localStorage.removeItem(k);
+            }
+          });
+      }, bCompetingSkills);
+
+      // Release delayed GET -> succeeds with v5; post-await edit-sequence recheck MUST preserve aInFlightSkills (NOT switch to Tab B!)
+      releaseDelayedGet();
+      expect((await delayedGetAfter409Promise).status()).toBe(200);
+      await expect(pageA.getByText(/Обнаружено изменение заявки на сервере \(версия #5,/i)).toBeVisible({ timeout: 10000 });
+      await expect(pageA.locator('textarea').nth(0)).toHaveValue(aInFlightSkills, { timeout: 10000 });
     } finally {
       await ctx.close();
     }
