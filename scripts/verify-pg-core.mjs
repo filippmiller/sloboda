@@ -1779,6 +1779,93 @@ async function run() {
         () => pool.query('ALTER TABLE public.forum_bans DROP COLUMN is_active'),
         (j) => assert.ok(j.schema.missing_columns.includes('forum_bans.is_active'))
     );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_bans_banned_by',
+        () => pool.query('ALTER TABLE public.forum_bans DROP COLUMN banned_by'),
+        (j) => assert.ok(j.schema.missing_columns.includes('forum_bans.banned_by'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_wrong_nullability_forum_bans_banned_by_not_null',
+        () => pool.query('ALTER TABLE public.forum_bans ALTER COLUMN banned_by SET NOT NULL'),
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_nullable_mismatch:forum_bans.banned_by')))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_bans_banned_at',
+        () => pool.query('ALTER TABLE public.forum_bans DROP COLUMN banned_at'),
+        (j) => assert.ok(j.schema.missing_columns.includes('forum_bans.banned_at'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_default_forum_bans_banned_at',
+        () => pool.query('ALTER TABLE public.forum_bans ALTER COLUMN banned_at DROP DEFAULT'),
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_missing_default:forum_bans.banned_at')))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_wrong_default_forum_bans_banned_at_static_timestamp',
+        () => pool.query("ALTER TABLE public.forum_bans ALTER COLUMN banned_at SET DEFAULT TIMESTAMP '2000-01-01 00:00:00'"),
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_default_mismatch:forum_bans.banned_at')))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_roles_moderates_all_categories',
+        () => pool.query('ALTER TABLE public.forum_roles DROP COLUMN moderates_all_categories'),
+        (j) => assert.ok(j.schema.missing_columns.includes('forum_roles.moderates_all_categories'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_forum_roles_moderates_all_categories_not_null_no_default',
+        async () => {
+            await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN moderates_all_categories SET NOT NULL');
+            await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN moderates_all_categories DROP DEFAULT');
+        },
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_missing_default:forum_roles.moderates_all_categories')))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_roles_promoted_at',
+        () => pool.query('ALTER TABLE public.forum_roles DROP COLUMN promoted_at'),
+        (j) => assert.ok(j.schema.missing_columns.includes('forum_roles.promoted_at'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_roles_promoted_by',
+        () => pool.query('ALTER TABLE public.forum_roles DROP COLUMN promoted_by'),
+        (j) => assert.ok(j.schema.missing_columns.includes('forum_roles.promoted_by'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_roles_updated_at',
+        () => pool.query('ALTER TABLE public.forum_roles DROP COLUMN updated_at'),
+        (j) => assert.ok(j.schema.missing_columns.includes('forum_roles.updated_at'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_forum_roles_updated_at_not_null_no_default',
+        async () => {
+            await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN updated_at SET NOT NULL');
+            await pool.query('ALTER TABLE public.forum_roles ALTER COLUMN updated_at DROP DEFAULT');
+        },
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_missing_default:forum_roles.updated_at')))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_roles_user_id_arbiter',
+        () => pool.query('ALTER TABLE public.forum_roles DROP CONSTRAINT forum_roles_user_id_key'),
+        (j) => assert.ok(j.schema.missing_indexes.includes('forum_roles_user_id_unique'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_deferrable_forum_roles_user_id_arbiter',
+        async () => {
+            await pool.query('ALTER TABLE public.forum_roles DROP CONSTRAINT forum_roles_user_id_key');
+            await pool.query('ALTER TABLE public.forum_roles ADD CONSTRAINT uq_forum_roles_user_id_def UNIQUE (user_id) DEFERRABLE INITIALLY DEFERRED');
+        },
+        (j) => assert.ok(j.schema.missing_indexes.includes('forum_roles_user_id_unique'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_missing_forum_reputation_user_id_arbiter',
+        () => pool.query('ALTER TABLE public.forum_reputation DROP CONSTRAINT forum_reputation_user_id_key'),
+        (j) => assert.ok(j.schema.missing_indexes.includes('forum_reputation_user_id_unique'))
+    );
+    await assertSchemaDriftRejected(
+        'pro01_deferrable_forum_reputation_user_id_arbiter',
+        async () => {
+            await pool.query('ALTER TABLE public.forum_reputation DROP CONSTRAINT forum_reputation_user_id_key');
+            await pool.query('ALTER TABLE public.forum_reputation ADD CONSTRAINT uq_forum_reputation_user_id_def UNIQUE (user_id) DEFERRABLE INITIALLY DEFERRED');
+        },
+        (j) => assert.ok(j.schema.missing_indexes.includes('forum_reputation_user_id_unique'))
+    );
 
     // PRO-01: Wrong type, both-side nullability, missing default, privilege-changing/case-mismatched/NULL default, and schema_migrations shape/arbiter
     await assertSchemaDriftRejected(

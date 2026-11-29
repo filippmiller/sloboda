@@ -296,10 +296,21 @@ const R3_REQUIRED_COLUMNS = [
         type: 'boolean',
         notNull: 'any',
     })),
+    // Role promotion/progression callers explicitly write moderates_all_categories, promoted_at,
+    // promoted_by, and updated_at (roles.js:163, forum-roles.js:142-143, roleProgressionService.js:112-113,
+    // rolePromotion.js:114-115 -> db.js:3184). createDefaultUserRole() omits moderates_all_categories
+    // and updated_at, so both require their canonical defaults to prevent NOT NULL INSERT failures.
+    // Intentional exclusion: forum_roles.created_at has no explicit SQL column consumer in runtime code.
+    { table: 'forum_roles', column: 'moderates_all_categories', type: 'boolean', notNull: 'any', requiresDefault: true, expectedDefault: 'false' },
+    { table: 'forum_roles', column: 'promoted_at', type: 'timestamp_any', notNull: false },
+    { table: 'forum_roles', column: 'promoted_by', type: 'integer', notNull: false },
+    { table: 'forum_roles', column: 'updated_at', type: 'timestamp_any', notNull: 'any', requiresDefault: true, expectedDefault: 'CURRENT_TIMESTAMP' },
     { table: 'forum_bans', column: 'id', type: 'integer', notNull: true },
     { table: 'forum_bans', column: 'user_id', type: 'integer', notNull: true },
+    { table: 'forum_bans', column: 'banned_by', type: 'integer', notNull: false },
     { table: 'forum_bans', column: 'ban_type', type: 'varchar_min', minLen: 50, notNull: true },
     { table: 'forum_bans', column: 'reason', type: 'text', notNull: true },
+    { table: 'forum_bans', column: 'banned_at', type: 'timestamp_any', notNull: 'any', requiresDefault: true, expectedDefault: 'CURRENT_TIMESTAMP' },
     { table: 'forum_bans', column: 'is_active', type: 'boolean', notNull: 'any', requiresDefault: true, expectedDefault: 'true' },
     { table: 'forum_bans', column: 'expires_at', type: 'timestamp_any', notNull: false },
     { table: 'forum_bans', column: 'lifted_at', type: 'timestamp_any', notNull: false },
@@ -432,6 +443,22 @@ const R3_UNIQUE_CONTRACTS = [
         id: 'sloboda_core_gates_pkey',
         table: 'sloboda_core_gates',
         columns: ['gate_key'],
+        predicateKind: 'none',
+        allowMultipleNulls: false,
+        conflictArbiter: true,
+    },
+    {
+        id: 'forum_roles_user_id_unique',
+        table: 'forum_roles',
+        columns: ['user_id'],
+        predicateKind: 'none',
+        allowMultipleNulls: false,
+        conflictArbiter: true,
+    },
+    {
+        id: 'forum_reputation_user_id_unique',
+        table: 'forum_reputation',
+        columns: ['user_id'],
         predicateKind: 'none',
         allowMultipleNulls: false,
         conflictArbiter: true,
@@ -878,6 +905,20 @@ function matchesExpectedDefault(defaultExpr, expected) {
     norm = norm.replace(/::(?:character varying|varchar|text|boolean|integer|bigint)(\(\d+\))?$/i, '').trim();
     norm = stripBalancedOuterParens(norm);
     const exp = String(expected).trim();
+    if (exp === 'CURRENT_TIMESTAMP') {
+        const tsNorm = norm
+            .replace(/::(?:timestamp(?: with(?:out)? time zone)?|timestamptz)(?:\(\d+\))?$/i, '')
+            .trim()
+            .toLowerCase();
+        return (
+            tsNorm === 'current_timestamp' ||
+            tsNorm === 'now()' ||
+            tsNorm === 'localtimestamp' ||
+            tsNorm === 'transaction_timestamp()' ||
+            tsNorm === 'statement_timestamp()' ||
+            tsNorm === 'clock_timestamp()'
+        );
+    }
     // Preserve exact case for single-quoted string literals (e.g. 'observer' !== 'OBSERVER');
     // compare unquoted SQL keywords/booleans case-insensitively.
     if (exp.startsWith("'") && exp.endsWith("'")) {
@@ -1088,6 +1129,8 @@ async function inspectCoreSchemaState(client) {
         ...presentCoreTables,
         ...(hasGatesTable ? ['sloboda_core_gates'] : []),
         ...(hasSchemaMigrationsTable ? ['schema_migrations'] : []),
+        'forum_roles',
+        'forum_reputation',
     ];
     let allIndexes = [];
     if (idxTables.length > 0) {
@@ -1129,7 +1172,7 @@ async function inspectCoreSchemaState(client) {
              JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
              WHERE n.nspname = 'public'
                AND t.relkind IN ('r', 'p')
-               AND ic.relkind = 'i'
+               AND ic.relkind IN ('i', 'I')
                AND t.relname = ANY($1::text[])`,
             [idxTables]
         );

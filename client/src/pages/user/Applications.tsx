@@ -1122,24 +1122,19 @@ export default function Applications() {
             ownDraftRevIdRef.current = nextRevId
             activeDraftKeyRef.current = nextKey
             lastDraftRevIdRef.current = nextRevId
+            hasUnsavedLocalEditsRef.current = false
           }
         }
 
         const allAfter = readAllRevisionDrafts(userIdAtStart, appId)
         setRecoverableDrafts(allAfter)
-        // Keep the user's currently selected draft active on screen if it still exists;
-        // only fall back to allAfter[0] if no active key is present.
-        const stillSelected = activeDraftKeyRef.current
-          ? allAfter.find((entry) => entry.key === activeDraftKeyRef.current)
-          : null
-        if (!hasLocalEdits && !stillSelected && allAfter.length > 0) {
-          const newest = allAfter[0]
-          applyRevisionFieldsState(newest.draft)
-          activeDraftKeyRef.current = newest.key
-          lastDraftRevIdRef.current = newest.draft.draftRevId
-          displayedBaseVersionRef.current = newest.draft.baseVersion
-          hasUnsavedLocalEditsRef.current = false
-        }
+        // Keep the user's currently selected draft or unsaved local edits active on screen;
+        // only fall back to allAfter[0] via the shared resolver when no active match and no dirty/local edits exist.
+        resolveActiveDraftForConflict(
+          allAfter,
+          displayedBaseVersionRef.current ?? baseVer,
+          !hasLocalEdits && !hasUnsavedLocalEditsRef.current,
+        )
         setRevisionDraftVisible(true)
         toast.warning(
           extractApiError(
@@ -1159,12 +1154,13 @@ export default function Applications() {
             }
             setPortfolio(freshRes.data.portfolio ?? [])
             setMembership(freshRes.data.membership ?? null)
+            const hasLocalEditsAfterGet = revisionEditSeqRef.current !== editSeqAtStart
             const latestDrafts = readAllRevisionDrafts(userIdAtStart, appId)
             setRecoverableDrafts(latestDrafts)
             const resolved = resolveActiveDraftForConflict(
               latestDrafts,
               displayedBaseVersionRef.current ?? baseVer,
-              !hasLocalEdits && !hasUnsavedLocalEditsRef.current,
+              !hasLocalEditsAfterGet && !hasUnsavedLocalEditsRef.current,
             )
             setRevisionConflict({
               serverVersion: freshApp.version,

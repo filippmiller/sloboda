@@ -1567,10 +1567,23 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await pageB.locator('textarea').nth(1).fill(bMotV3Newest);
 
       // 9A: Tab A adds portfolio item -> server bumps 3 -> 4 (version gap from Tab A's prevVersion 2 -> 4), GET /applications/my SUCCEEDS
+      // SLB-R6-E01: Register GET response barrier BEFORE clicking add portfolio so completion is mandatory.
+      const getMy9APromise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+      );
       const portTitleSuccess = `PRO02 Gap Success ${suffix}`;
       await pageA.locator('input[placeholder*="Название проекта"]').first().fill(portTitleSuccess);
       await pageA.getByRole('button', { name: /Добавить работу|Добавить в портфолио/i }).click();
       await expect(pageA.getByText(portTitleSuccess)).toBeVisible({ timeout: 10000 });
+
+      // Prove transport completion AND applied React terminal snapshot (version #4, refreshFailed=false)
+      const getMy9ARes = await getMy9APromise;
+      expect(getMy9ARes.status()).toBe(200);
+      const getMy9ABody = await getMy9ARes.json();
+      expect(getMy9ABody?.application?.version).toBe(4);
+      await expect(pageA.getByText(/Обнаружено изменение заявки на сервере \(версия #4,/i)).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Сохранить мои правки для версии #4/i })).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Обновить версию с сервера/i })).toHaveCount(0);
 
       // Tab A MUST still display its own v2 fields AND report base version #2 (NOT Tab B's #3!)
       await expect(pageA.locator('textarea').nth(0)).toHaveValue(aSkillsV2Edited, { timeout: 10000 });
@@ -1620,9 +1633,11 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await pool.query('UPDATE member_applications SET version = 5 WHERE id = $1', [appRow.id]);
 
       let failGetOnce = true;
+      let simulatedGetFailures = 0;
       await pageA.route('**/api/applications/my', async (route) => {
         if (route.request().method() === 'GET' && failGetOnce) {
           failGetOnce = false;
+          simulatedGetFailures += 1;
           await route.fulfill({
             status: 500,
             contentType: 'application/json',
@@ -1633,20 +1648,46 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
         await route.continue();
       });
 
+      // SLB-R6-E01: Register failed GET barrier BEFORE clicking add portfolio
+      const failGet9BPromise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+      );
       const portTitleFail = `PRO02 Gap FailGet ${suffix}`;
       await pageA.locator('input[placeholder*="Название проекта"]').first().fill(portTitleFail);
       await pageA.getByRole('button', { name: /Добавить работу|Добавить в портфолио/i }).click();
       await expect(pageA.getByText(portTitleFail)).toBeVisible({ timeout: 10000 });
+
+      // Prove the simulated 500 was actually consumed by the initial conflict refresh and the failure handler finished (form reset)
+      const failGet9BRes = await failGet9BPromise;
+      expect(failGet9BRes.status()).toBe(500);
+      expect(simulatedGetFailures).toBe(1);
+      await expect(pageA.locator('input[placeholder*="Название проекта"]').first()).toHaveValue('', { timeout: 10000 });
+      await expect(
+        pageA.getByText(/Версия заявки изменилась на сервере, но не удалось загрузить актуальные данные/i)
+      ).toBeVisible({ timeout: 10000 });
 
       // Even after GET failure, Tab A MUST keep base #2 (NOT Tab B's #3!) and keep submit blocked
       await expect(pageA.locator('textarea').nth(0)).toHaveValue(aSkillsV2Edited, { timeout: 10000 });
       await expect(pageA.getByText(/создавался для версии #2/i).first()).toBeVisible({ timeout: 10000 });
       await expect(pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i })).toBeDisabled();
 
-      // Unconditionally verify Retry refresh button is visible & preserves Tab A's active v2 draft + base #2 (Gate A #3)
+      // Unconditionally verify Retry refresh button is visible, consumes a real 200 GET (v6), and preserves Tab A's active v2 draft + base #2
       const retryBtn = pageA.getByRole('button', { name: /Обновить версию с сервера/i }).first();
       await expect(retryBtn).toBeVisible({ timeout: 10000 });
+      await expect(retryBtn).toBeEnabled({ timeout: 10000 });
+      const retryGet9BPromise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+      );
       await retryBtn.click();
+      const retryGet9BRes = await retryGet9BPromise;
+      expect(retryGet9BRes.status()).toBe(200);
+      const retryGet9BBody = await retryGet9BRes.json();
+      expect(retryGet9BBody?.application?.version).toBe(6);
+
+      // Prove Retry terminal React state applied (version #6, Retry button gone, reconcile buttons shown) BEFORE edit/reload
+      await expect(pageA.getByText(/Обнаружено изменение заявки на сервере \(версия #6,/i)).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Сохранить мои правки для версии #6/i })).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Обновить версию с сервера/i })).toHaveCount(0);
       await expect(pageA.locator('textarea').nth(0)).toHaveValue(aSkillsV2Edited, { timeout: 10000 });
       await expect(pageA.getByText(/создавался для версии #2/i).first()).toBeVisible({ timeout: 10000 });
 
@@ -1669,6 +1710,183 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       expect(draftA9B.baseVersion).toBe(2);
       expect(draftB9B).toBeTruthy();
       expect(draftB9B.baseVersion).toBe(3);
+    } finally {
+      await ctx.close();
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('10. SLB-R6-UI-01: PATCH 409 preserves unsaved-before-submit fields under temporary localStorage write failure and retains ordinary fallback when clean', async ({ browser }) => {
+    test.skip(!process.env.DATABASE_URL, 'Requires real PostgreSQL (DATABASE_URL)');
+
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const email = `e2e.ui01.${suffix}@sloboda.land`;
+    const password = 'Ui01Pass123!';
+    const pageErrors = [];
+
+    const seeded = await seedUser(pool, {
+      email,
+      password,
+      name: `Конфликт PATCH 409 ${suffix}`,
+      onboardingCompleted: true,
+    });
+    const appRow = (await pool.query(`
+      INSERT INTO member_applications
+        (user_id, full_name, email, city, primary_domain, skills, motivation, status, version, review_note)
+      VALUES ($1, $2, $3, 'Самара', 'ENG', 'Server v2 skills', 'Server v2 motivation', 'revision_requested', 2, 'Уточните детали')
+      RETURNING id
+    `, [seeded.id, `Конфликт PATCH 409 ${suffix}`, email])).rows[0];
+
+    const ctx = await browser.newContext();
+    const pageA = await ctx.newPage();
+    const pageB = await ctx.newPage();
+    trackPageErrors(pageA, pageErrors, 'ui01-A');
+    trackPageErrors(pageB, pageErrors, 'ui01-B');
+
+    try {
+      // 10A: Unsaved-before-submit dirty fields on Tab A MUST survive PATCH 409 + conflict GET/Retry when Tab B has a saved draft
+      await pageA.goto('/login?redirect=%2Fapplications');
+      await loginUserViaUi(pageA, email, password);
+      await pageA.waitForURL(/\/applications$/, { timeout: 15000 });
+      await expect(pageA.locator('textarea').nth(0)).toBeVisible({ timeout: 10000 });
+
+      // Tab B loads v2 and saves its own draft B in localStorage, then server advances 2 -> 3
+      await pageB.goto('/applications');
+      await expect(pageB.locator('textarea').nth(0)).toBeVisible({ timeout: 10000 });
+      const bSkills = `TabB saved draft skills ${suffix}`;
+      const bMot = `TabB saved draft motivation ${suffix}`;
+      await pageB.locator('textarea').nth(0).fill(bSkills);
+      await pageB.locator('textarea').nth(1).fill(bMot);
+      await pool.query("UPDATE member_applications SET version = 3, skills = 'Server v3 skills' WHERE id = $1", [appRow.id]);
+
+      // Simulate temporary localStorage write failure on Tab A ONLY
+      await pageA.evaluate(() => {
+        const origSetItem = Storage.prototype.setItem;
+        window.__origSetItem = origSetItem;
+        window.__failStorageWrite = true;
+        Storage.prototype.setItem = function patchedSetItem(k, v) {
+          if (window.__failStorageWrite && String(k).startsWith('sloboda_revision_draft:')) {
+            throw new DOMException('Simulated QuotaExceededError', 'QuotaExceededError');
+          }
+          return origSetItem.call(this, k, v);
+        };
+      });
+
+      // User types unsaved edits on Tab A BEFORE submit -> write fails -> hasUnsavedLocalEditsRef = true, activeDraftKeyRef = null
+      const aUnsavedSkills = `TabA unsaved before submit skills ${suffix}`;
+      const aUnsavedMot = `TabA unsaved before submit motivation ${suffix}`;
+      await pageA.locator('textarea').nth(0).fill(aUnsavedSkills);
+      await pageA.locator('textarea').nth(1).fill(aUnsavedMot);
+
+      // Fail the first conflict GET after 409 so we prove BOTH 409 fallback AND Retry GET preserve unsaved fields
+      let failConflictGetOnce = true;
+      await pageA.route('**/api/applications/my', async (route) => {
+        if (route.request().method() === 'GET' && failConflictGetOnce) {
+          failConflictGetOnce = false;
+          await route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'Simulated conflict GET failure' }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      const patch409Promise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'PATCH'
+      );
+      const failGetAfter409Promise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+      );
+
+      // Submit WITHOUT typing after submit (hasLocalEdits === false, hasUnsavedLocalEditsRef === true)
+      await pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i }).click();
+
+      const patch409Res = await patch409Promise;
+      expect(patch409Res.status()).toBe(409);
+      const failGetRes = await failGetAfter409Promise;
+      expect(failGetRes.status()).toBe(500);
+
+      // Unsaved fields on Tab A MUST NOT be replaced by Tab B's stored draft; base #2 & blocked submit preserved
+      await expect(pageA.locator('textarea').nth(0)).toHaveValue(aUnsavedSkills, { timeout: 10000 });
+      await expect(pageA.locator('textarea').nth(1)).toHaveValue(aUnsavedMot, { timeout: 10000 });
+      await expect(pageA.getByText(/создавался для версии #2/i).first()).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i })).toBeDisabled();
+
+      // Now Retry conflict refresh -> succeeds with server version #3 -> unsaved fields & base #2 STILL preserved
+      const retryBtn = pageA.getByRole('button', { name: /Обновить версию с сервера/i }).first();
+      await expect(retryBtn).toBeVisible({ timeout: 10000 });
+      const retryGetPromise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+      );
+      await retryBtn.click();
+      const retryGetRes = await retryGetPromise;
+      expect(retryGetRes.status()).toBe(200);
+      await expect(pageA.getByText(/Обнаружено изменение заявки на сервере \(версия #3,/i)).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Сохранить мои правки для версии #3/i })).toBeVisible({ timeout: 10000 });
+      await expect(pageA.locator('textarea').nth(0)).toHaveValue(aUnsavedSkills, { timeout: 10000 });
+      await expect(pageA.locator('textarea').nth(1)).toHaveValue(aUnsavedMot, { timeout: 10000 });
+      await expect(pageA.getByText(/создавался для версии #2/i).first()).toBeVisible({ timeout: 10000 });
+      await expect(pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i })).toBeDisabled();
+
+      // Verify Tab B's stored draft was never modified or corrupted
+      const storedBeforeRecovery = await pageA.evaluate(() =>
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .map((k) => JSON.parse(localStorage.getItem(k) || '{}'))
+      );
+      expect(storedBeforeRecovery.some((d) => d.revSkills === bSkills && d.revMotivation === bMot && d.baseVersion === 2)).toBe(true);
+
+      // Restore localStorage write capability on Tab A -> next native UI edit persists A's draft with base #2
+      await pageA.evaluate(() => {
+        window.__failStorageWrite = false;
+      });
+      const aMotAfterRecovery = `TabA persisted after storage recovery ${suffix}`;
+      await pageA.locator('textarea').nth(1).fill(aMotAfterRecovery);
+
+      // Reload Tab A -> confirm BOTH A (recovered, base #2) and B (untouched, base #2) exist in localStorage
+      await pageA.reload();
+      await expect(pageA.getByText(/Сохранено несколько версий черновика \(2\)/i)).toBeVisible({ timeout: 10000 });
+      const storedAfterRecovery = await pageA.evaluate(() =>
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .map((k) => JSON.parse(localStorage.getItem(k) || '{}'))
+      );
+      const draftA = storedAfterRecovery.find((d) => d.revSkills === aUnsavedSkills && d.revMotivation === aMotAfterRecovery);
+      const draftB = storedAfterRecovery.find((d) => d.revSkills === bSkills && d.revMotivation === bMot);
+      expect(draftA).toBeTruthy();
+      expect(draftA.baseVersion).toBe(2);
+      expect(draftB).toBeTruthy();
+      expect(draftB.baseVersion).toBe(2);
+
+      // 10B: Clean control (no dirty/local edits, no active draft) -> ordinary PATCH 409 fallback still switches to stored draft
+      await pageA.evaluate(() => {
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .forEach((k) => localStorage.removeItem(k));
+      });
+      await pageA.reload();
+      await expect(pageA.locator('textarea').nth(0)).toHaveValue('Server v3 skills', { timeout: 10000 });
+
+      // Tab B creates a fresh saved draft on v3, then server advances 3 -> 4 while Tab A stays clean at v3
+      await pageB.reload();
+      const bCleanFallbackSkills = `TabB clean fallback skills ${suffix}`;
+      await pageB.locator('textarea').nth(0).fill(bCleanFallbackSkills);
+      await pool.query("UPDATE member_applications SET version = 4, skills = 'Server v4 skills' WHERE id = $1", [appRow.id]);
+
+      const patch409CleanPromise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'PATCH'
+      );
+      const getCleanAfter409Promise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
+      );
+      await pageA.getByRole('button', { name: /Отправить доработанную заявку|Отправить на повторное/i }).click();
+      expect((await patch409CleanPromise).status()).toBe(409);
+      expect((await getCleanAfter409Promise).status()).toBe(200);
+      await expect(pageA.getByText(/Обнаружено изменение заявки на сервере \(версия #4,/i)).toBeVisible({ timeout: 10000 });
+      await expect(pageA.locator('textarea').nth(0)).toHaveValue(bCleanFallbackSkills, { timeout: 10000 });
     } finally {
       await ctx.close();
     }
