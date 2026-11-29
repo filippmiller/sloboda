@@ -907,7 +907,7 @@ function matchesExpectedDefault(defaultExpr, expected) {
     const exp = String(expected).trim();
     if (exp === 'CURRENT_TIMESTAMP') {
         let tsNorm = norm
-            .replace(/::(?:timestamp(?: with(?:out)? time zone)?|timestamptz)(?:\(\d+\))?$/i, '')
+            .replace(/::(?:timestamp(?:\(\d+\))?(?: with(?:out)? time zone)?|timestamptz(?:\(\d+\))?)$/i, '')
             .trim();
         tsNorm = stripBalancedOuterParens(tsNorm).toLowerCase();
         return (
@@ -933,6 +933,7 @@ async function getTableColumnCatalog(client, tableNames) {
                 a.attname::text AS column_name,
                 pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type,
                 a.attnotnull AS not_null,
+                (a.attgenerated <> '') AS is_generated,
                 (a.attidentity <> '' OR a.atthasdef) AS has_any_default,
                 CASE WHEN a.atthasdef THEN pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) ELSE NULL END AS default_expr,
                 (
@@ -961,6 +962,7 @@ async function getTableColumnCatalog(client, tableNames) {
         catalog.get(row.table_name).set(row.column_name, {
             formatted_type: row.formatted_type,
             not_null: row.not_null === true,
+            is_generated: row.is_generated === true,
             has_any_default: row.has_any_default === true,
             default_expr: row.default_expr === undefined ? null : row.default_expr,
             has_default: row.has_sequence_default === true,
@@ -978,6 +980,9 @@ function evaluateColumnContracts(contracts, columnCatalog) {
         if (!info) {
             missing.push(`${reqCol.table}.${reqCol.column}`);
             continue;
+        }
+        if (info.is_generated) {
+            violations.push(`column_generated_not_writable:${reqCol.table}.${reqCol.column}`);
         }
         if (!matchesColumnType(info.formatted_type, reqCol)) {
             violations.push(
