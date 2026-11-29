@@ -1906,6 +1906,13 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await pageB.reload();
       const bCompetingSkills = `TabB competing draft for 10C ${suffix}`;
       await pageB.locator('textarea').nth(0).fill(bCompetingSkills);
+      const bCompetingEntry = await pageB.evaluate((competingSkills) => {
+        const key = Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .find((k) => JSON.parse(localStorage.getItem(k) || '{}').revSkills === competingSkills);
+        return key ? { key, raw: localStorage.getItem(key) } : null;
+      }, bCompetingSkills);
+      expect(bCompetingEntry).toBeTruthy();
       await pool.query("UPDATE member_applications SET version = 5, skills = 'Server v5 skills' WHERE id = $1", [appRow.id]);
 
       let releaseDelayedGet;
@@ -1936,19 +1943,21 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       expect((await patch409InFlightPromise).status()).toBe(409);
       await delayedGetStarted;
 
-      // User edits during the in-flight GET; remove Tab A's stored key so only Tab B's competing draft exists in localStorage
+      // User edits during the in-flight GET; remove Tab A's stored key and ensure Tab B's competing draft is in storage
+      // immediately before releasing the GET so the post-await edit-sequence recheck is strictly required to prevent fallback.
       const aInFlightSkills = `TabA typed during in-flight conflict GET ${suffix}`;
       await pageA.locator('textarea').nth(0).fill(aInFlightSkills);
-      await pageA.evaluate((competingSkills) => {
+      const competingPresentBeforeRelease = await pageA.evaluate((entry) => {
         Object.keys(localStorage)
           .filter((k) => k.startsWith('sloboda_revision_draft:'))
-          .forEach((k) => {
-            const parsed = JSON.parse(localStorage.getItem(k) || '{}');
-            if (parsed.revSkills !== competingSkills) {
-              localStorage.removeItem(k);
-            }
-          });
-      }, bCompetingSkills);
+          .forEach((k) => localStorage.removeItem(k));
+        localStorage.setItem(entry.key, entry.raw);
+        const stored = Object.keys(localStorage)
+          .filter((k) => k.startsWith('sloboda_revision_draft:'))
+          .map((k) => JSON.parse(localStorage.getItem(k) || '{}'));
+        return stored.length === 1 && stored[0].revSkills === JSON.parse(entry.raw).revSkills;
+      }, bCompetingEntry);
+      expect(competingPresentBeforeRelease).toBe(true);
 
       // Release delayed GET -> succeeds with v5; post-await edit-sequence recheck MUST preserve aInFlightSkills (NOT switch to Tab B!)
       releaseDelayedGet();
