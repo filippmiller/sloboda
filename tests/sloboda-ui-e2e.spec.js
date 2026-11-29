@@ -1632,11 +1632,11 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       // Bump server 4 -> 5 so next portfolio POST produces version 6 (gap from pageA's 4 -> 6)
       await pool.query('UPDATE member_applications SET version = 5 WHERE id = $1', [appRow.id]);
 
-      let failGetOnce = true;
+      // Keep returning 500 until Retry so axios's 2 automatic GET retries exhaust and the catch block genuinely runs
+      let failGet = true;
       let simulatedGetFailures = 0;
       await pageA.route('**/api/applications/my', async (route) => {
-        if (route.request().method() === 'GET' && failGetOnce) {
-          failGetOnce = false;
+        if (route.request().method() === 'GET' && failGet) {
           simulatedGetFailures += 1;
           await route.fulfill({
             status: 500,
@@ -1657,10 +1657,10 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await pageA.getByRole('button', { name: /Добавить работу|Добавить в портфолио/i }).click();
       await expect(pageA.getByText(portTitleFail)).toBeVisible({ timeout: 10000 });
 
-      // Prove the simulated 500 was actually consumed by the initial conflict refresh and the failure handler finished (form reset)
+      // Prove the simulated 500 exhausted axios GET retries (3 attempts), reached the catch handler, and reset the portfolio form
       const failGet9BRes = await failGet9BPromise;
       expect(failGet9BRes.status()).toBe(500);
-      expect(simulatedGetFailures).toBe(1);
+      await expect.poll(() => simulatedGetFailures, { timeout: 10000 }).toBe(3);
       await expect(pageA.locator('input[placeholder*="Название проекта"]').first()).toHaveValue('', { timeout: 10000 });
       await expect(
         pageA.getByText(/Версия заявки изменилась на сервере, но не удалось загрузить актуальные данные/i)
@@ -1675,6 +1675,7 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       const retryBtn = pageA.getByRole('button', { name: /Обновить версию с сервера/i }).first();
       await expect(retryBtn).toBeVisible({ timeout: 10000 });
       await expect(retryBtn).toBeEnabled({ timeout: 10000 });
+      failGet = false;
       const retryGet9BPromise = pageA.waitForResponse(
         (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
       );
@@ -1779,11 +1780,12 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       await pageA.locator('textarea').nth(0).fill(aUnsavedSkills);
       await pageA.locator('textarea').nth(1).fill(aUnsavedMot);
 
-      // Fail the first conflict GET after 409 so we prove BOTH 409 fallback AND Retry GET preserve unsaved fields
-      let failConflictGetOnce = true;
+      // Keep returning 500 until Retry so axios's 2 automatic GET retries exhaust and the 409 conflict GET catch block genuinely runs
+      let failConflictGet = true;
+      let simulatedConflictGetFailures = 0;
       await pageA.route('**/api/applications/my', async (route) => {
-        if (route.request().method() === 'GET' && failConflictGetOnce) {
-          failConflictGetOnce = false;
+        if (route.request().method() === 'GET' && failConflictGet) {
+          simulatedConflictGetFailures += 1;
           await route.fulfill({
             status: 500,
             contentType: 'application/json',
@@ -1808,6 +1810,7 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       expect(patch409Res.status()).toBe(409);
       const failGetRes = await failGetAfter409Promise;
       expect(failGetRes.status()).toBe(500);
+      await expect.poll(() => simulatedConflictGetFailures, { timeout: 10000 }).toBe(3);
 
       // Unsaved fields on Tab A MUST NOT be replaced by Tab B's stored draft; base #2 & blocked submit preserved
       await expect(pageA.locator('textarea').nth(0)).toHaveValue(aUnsavedSkills, { timeout: 10000 });
@@ -1818,6 +1821,7 @@ test.describe('Sloboda Built-React + PG17 End-to-End UI Gate', () => {
       // Now Retry conflict refresh -> succeeds with server version #3 -> unsaved fields & base #2 STILL preserved
       const retryBtn = pageA.getByRole('button', { name: /Обновить версию с сервера/i }).first();
       await expect(retryBtn).toBeVisible({ timeout: 10000 });
+      failConflictGet = false;
       const retryGetPromise = pageA.waitForResponse(
         (res) => res.url().includes('/api/applications/my') && res.request().method() === 'GET'
       );

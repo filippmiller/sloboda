@@ -914,9 +914,7 @@ function matchesExpectedDefault(defaultExpr, expected) {
             tsNorm === 'current_timestamp' ||
             tsNorm === 'now()' ||
             tsNorm === 'localtimestamp' ||
-            tsNorm === 'transaction_timestamp()' ||
-            tsNorm === 'statement_timestamp()' ||
-            tsNorm === 'clock_timestamp()'
+            tsNorm === 'transaction_timestamp()'
         );
     }
     // Preserve exact case for single-quoted string literals (e.g. 'observer' !== 'OBSERVER');

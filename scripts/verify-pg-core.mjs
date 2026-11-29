@@ -1805,6 +1805,11 @@ async function run() {
         (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_default_mismatch:forum_bans.banned_at')))
     );
     await assertSchemaDriftRejected(
+        'pro01_wrong_default_forum_bans_banned_at_clock_timestamp',
+        () => pool.query('ALTER TABLE public.forum_bans ALTER COLUMN banned_at SET DEFAULT clock_timestamp()'),
+        (j) => assert.ok(j.schema.reasons.some((r) => r.includes('column_default_mismatch:forum_bans.banned_at')))
+    );
+    await assertSchemaDriftRejected(
         'pro01_missing_forum_roles_moderates_all_categories',
         () => pool.query('ALTER TABLE public.forum_roles DROP COLUMN moderates_all_categories'),
         (j) => assert.ok(j.schema.missing_columns.includes('forum_roles.moderates_all_categories'))
